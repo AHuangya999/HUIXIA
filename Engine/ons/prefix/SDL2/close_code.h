@@ -1,0 +1,1 @@
+../../../krkrsdl2/external/SDL/include/close_code.h

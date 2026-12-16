@@ -1,0 +1,220 @@
+// 「文件」App 里绘匣自己的游戏文件夹。用户把压缩包丢进「安装包」，绘匣启动时扫一遍：
+// 已经解开的「已解压/<名字>/」直接用，没解过的压缩包才解，解完记进 .记录.json，下次不重复解。
+// 记录里按压缩包文件名 + 大小 + 修改时间判断是不是同一个包，换过的包会重新解。
+import Foundation
+
+// 把游戏目录换算成「相对 Documents 的路径」。iOS 上 /var 和 /private/var 这两种写法会交替出现，
+// 所以多试几种归一化再比前缀；都对不上就返回 nil，由调用方存绝对路径兜底。
+public enum InboxPaths {
+    public static func relativePath(of url: URL, under root: URL) -> String? {
+        let pairs: [(String, String)] = [
+            (url.resolvingSymlinksInPath().standardizedFileURL.path, root.resolvingSymlinksInPath().standardizedFileURL.path),
+            (url.standardizedFileURL.path, root.standardizedFileURL.path),
+            (url.path, root.path)
+        ]
+        for (child, parent) in pairs where child.hasPrefix(parent + "/") {
+            return String(child.dropFirst(parent.count + 1))
+        }
+        return nil
+    }
+}
+
+public struct InboxEntry: Codable, Equatable, Sendable {
+    public enum Status: String, Codable, Sendable {
+        case pending // 已经解压，还没登记进书架
+        case done // 已登记，正常
+        case failed // 解压失败，记下原因，避免每次启动都卡在同一处
+        case ignored // 用户从书架移除过，不再自动加回来
+    }
+
+    public var name: String // 压缩包文件名，或 folder:<目录名>
+    public var size: Int64 // 用来判断包有没有被换过
+    public var modified: TimeInterval
+    public var folder: String // 解压出来的目录名，在「已解压」下面
+    public var status: Status
+    public var error: String?
+
+    public init(name: String, size: Int64, modified: TimeInterval, folder: String, status: Status, error: String? = nil) {
+        self.name = name
+        self.size = size
+        self.modified = modified
+        self.folder = folder
+        self.status = status
+        self.error = error
+    }
+}
+
+public final class Inbox {
+    public let root: URL // Documents/游戏库
+    public let archives: URL // 用户丢压缩包的地方
+    public let extracted: URL // 解压出来的游戏目录
+    private var cache: [String: InboxEntry]?
+
+    public init(documentsRoot: URL) {
+        self.root = documentsRoot.appendingPathComponent("游戏库", isDirectory: true)
+        self.archives = root.appendingPathComponent("安装包", isDirectory: true)
+        self.extracted = root.appendingPathComponent("已解压", isDirectory: true)
+    }
+
+    // 启动时确保两层的目录都在，并放一份说明；已经存在就什么都不做。
+    public func prepare() throws {
+        try FileManager.default.createDirectory(at: archives, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: extracted, withIntermediateDirectories: true)
+        let comics = root.appendingPathComponent("漫画", isDirectory: true)
+        try FileManager.default.createDirectory(at: comics, withIntermediateDirectories: true)
+        let comicNote = comics.appendingPathComponent("把压缩包放这里.txt")
+        if !FileManager.default.fileExists(atPath: comicNote.path) {
+            let text = """
+            把漫画压缩包放在这个文件夹里。
+
+            一本一个 zip / cbz / 7z 就可以。打开绘匣后会自动解到「已解压」，不用自己先解开。
+            一部作品有很多话时，建一个文件夹，里面按文件名排好，例如「第01话.zip」「第02话.zip」。
+            已经解开的图片文件夹也可以直接放在这里。第2话会排在第10话前面。
+            """
+            try? text.write(to: comicNote, atomically: true, encoding: .utf8)
+        } else if var text = try? String(contentsOf: comicNote, encoding: .utf8), !text.contains("自动解") {
+            text += "\n打开绘匣后，这里的 zip / cbz / 7z 会自动解到「已解压」。\n"
+            try? text.write(to: comicNote, atomically: true, encoding: .utf8)
+        }
+        let note = root.appendingPathComponent("说明.txt")
+        if !FileManager.default.fileExists(atPath: note.path) {
+            let text = """
+            绘匣的游戏文件夹
+
+            1. 把下载好的压缩包（zip / 7z）放进「安装包」。
+            2. 打开绘匣。它会自动解压并加入书架。
+            3. 加密的包会弹出输入框问密码。
+            4. 解压出来的游戏放在「已解压」，删掉后下次启动会重新解压。
+
+            也可以直接把已经解开的游戏文件夹放进「已解压」。
+
+            漫画：把 zip / cbz / 7z 放进「漫画」。可以一本一个包，也可以一个文件夹里按话数放好几个。
+            """
+            try? text.write(to: note, atomically: true, encoding: .utf8)
+        } else if var text = try? String(contentsOf: note, encoding: .utf8), !text.contains("漫画") {
+            text += "\n\n漫画：把 zip / cbz / 7z 放进「漫画」。可以一本一个包，也可以一个文件夹里按话数放好几个。\n"
+            try? text.write(to: note, atomically: true, encoding: .utf8)
+        }
+    }
+
+    private var manifestURL: URL { root.appendingPathComponent(".记录.json") }
+
+    // 读记录；文件坏了就当空记录，最多重新解一次，不影响启动。
+    public func entries() -> [String: InboxEntry] {
+        if let cache { return cache }
+        guard let data = try? Data(contentsOf: manifestURL),
+              let decoded = try? JSONDecoder().decode([String: InboxEntry].self, from: data) else {
+            cache = [:]
+            return [:]
+        }
+        cache = decoded
+        return decoded
+    }
+
+    public func save(_ entries: [String: InboxEntry]) throws {
+        cache = entries
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let data = try encoder.encode(entries)
+        try data.write(to: manifestURL, options: .atomic)
+    }
+
+    // 记一个压缩包的结果；签名和原来不同说明包换了，覆盖掉旧记录。
+    public func record(_ archive: URL, folder: String, status: InboxEntry.Status, error: String? = nil) throws {
+        var all = entries()
+        let signature = signature(of: archive) ?? (0, 0)
+        all[archive.lastPathComponent] = InboxEntry(
+            name: archive.lastPathComponent,
+            size: signature.size,
+            modified: signature.modified,
+            folder: folder,
+            status: status,
+            error: error
+        )
+        try save(all)
+    }
+
+    // 「已解压」里的目录没有对应压缩包（用户直接拷进来的），用 folder: 前缀单独记一条。
+    public func recordFolder(_ name: String, status: InboxEntry.Status, error: String? = nil) throws {
+        var all = entries()
+        let item = InboxEntry(name: name, size: 0, modified: 0, folder: name, status: status, error: error)
+        all["folder:\(name)"] = item
+        try save(all)
+    }
+
+    // 用户删掉游戏后标记 ignored，下次启动不会再把同一个包加回来。
+    public func markIgnored(folder: String) throws {
+        var all = entries()
+        for key in all.keys where all[key]?.folder == folder {
+            all[key]?.status = .ignored
+            all[key]?.error = nil
+        }
+        try save(all)
+    }
+
+    // 解压过程中在目标目录里放一个标记文件。App 被强行杀掉时标记还在，
+    // 下次启动据此删掉半成品目录重新解，避免把残缺文件当成完整游戏。
+    static let extractingMarker = ".eki-extracting"
+
+    public func markExtracting(_ folder: URL) {
+        try? Data().write(to: folder.appendingPathComponent(Self.extractingMarker))
+    }
+
+    public func finishExtracting(_ folder: URL) {
+        try? FileManager.default.removeItem(at: folder.appendingPathComponent(Self.extractingMarker))
+    }
+
+    // 启动时调用：清掉上次没解完的目录，返回清掉了几个。
+    @discardableResult
+    public func cleanInterruptedExtractions() -> Int {
+        var cleaned = 0
+        for folder in extractedFolders() {
+            if FileManager.default.fileExists(atPath: folder.appendingPathComponent(Self.extractingMarker).path) {
+                try? FileManager.default.removeItem(at: folder)
+                cleaned += 1
+            }
+        }
+        return cleaned
+    }
+
+    // 只认「安装包」直接下面的压缩包，不递归。
+    public func archiveItems() -> [URL] {
+        guard let items = try? FileManager.default.contentsOfDirectory(at: archives, includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey], options: [.skipsHiddenFiles]) else {
+            return []
+        }
+        let known: Set<String> = ["zip", "7z", "rar"]
+        return items.filter { known.contains($0.pathExtension.lowercased()) }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+    }
+
+    // 「已解压」下面每个子目录都是一部游戏，按名字排序保证启动顺序稳定。
+    public func extractedFolders() -> [URL] {
+        guard let items = try? FileManager.default.contentsOfDirectory(at: extracted, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) else {
+            return []
+        }
+        return items.filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+    }
+
+    public func signature(of url: URL) -> (size: Int64, modified: TimeInterval)? {
+        guard let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey]) else { return nil }
+        return (Int64(values.fileSize ?? 0), values.contentModificationDate?.timeIntervalSince1970 ?? 0)
+    }
+
+    // 解压目标目录名：去掉扩展名和路径分隔符；重名时加序号，除非那个目录本来就是同一个包解出来的。
+    public func folderName(for archive: URL) -> String {
+        let base = archive.deletingPathExtension().lastPathComponent
+        let cleaned = base.replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: ":", with: "_")
+        let trimmed = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = trimmed.isEmpty ? "未命名" : trimmed
+        let owned = entries()[archive.lastPathComponent]?.folder // 这个包上次解到哪，重解时沿用，不会多出一个副本
+        var candidate = owned ?? name
+        var suffix = 2
+        while true {
+            if candidate == owned { return candidate } // 自己上次的目录，直接覆盖重解
+            let path = extracted.appendingPathComponent(candidate).path
+            if !FileManager.default.fileExists(atPath: path) { return candidate } // 没被占用
+            candidate = "\(name) \(suffix)" // 被别的包占了，加序号
+            suffix += 1
+        }
+    }
+}

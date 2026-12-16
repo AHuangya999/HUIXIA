@@ -1,0 +1,1 @@
+../../../krkrsdl2/external/SDL/include/begin_code.h

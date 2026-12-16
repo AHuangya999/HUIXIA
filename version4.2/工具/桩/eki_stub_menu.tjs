@@ -1,0 +1,35 @@
+// eki_stub_menu.tjs —— 给没有 menu.dll 的 iOS 运行环境补一个最小 MenuItem。
+// 作用：让 KAG3 的 `class KAGMenuItem extends MenuItem` 能成立；菜单本身不会有真实行为。
+// 用法：手动验证阶段放进游戏目录，并在 startup.tjs 最前面加一行：
+//     Scripts.execStorage("eki_stub_menu.tjs");
+// 注意：TJS2 不支持 `...` 可变参数，children 用赋值清空而不是 .clear()。
+class MenuItem
+{
+    var caption = "";
+    var enabled = true;
+    var visible = true;
+    var checked = false;
+    var radio = false;
+    var group = 0;
+    var onClick = null;
+    var children = [];
+
+    function MenuItem(caption = "", onClick = null)
+    {
+        this.caption = caption;
+        this.onClick = onClick;
+    }
+
+    function add(item) { children.add(item); return this; }
+    function addSeparator() { return this; }
+    function remove(item) { return this; }
+    function clear() { children = []; return this; }
+    function enable(v = true) { enabled = v; return this; }
+    function disable() { enabled = false; return this; }
+    function check(v = true) { checked = v; return this; }
+    function uncheck() { checked = false; return this; }
+    function setCaption(v) { caption = v; return this; }
+    function getCaption() { return caption; }
+    function setHandler(h) { onClick = h; return this; }
+    function click() { if (onClick) onClick(this); }
+}

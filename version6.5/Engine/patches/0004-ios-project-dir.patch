@@ -1,0 +1,39 @@
+diff --git a/src/core/base/sdl2/SysInitImpl.cpp b/src/core/base/sdl2/SysInitImpl.cpp
+index fe6f296..bccdb88 100644
+--- a/src/core/base/sdl2/SysInitImpl.cpp
++++ b/src/core/base/sdl2/SysInitImpl.cpp
+@@ -960,6 +960,8 @@ static int CALLBACK TVPBrowseCallbackProc(HWND hwnd,UINT uMsg,LPARAM lParam,LPAR
+     return 0;
+ }
+ #endif
++extern "C" int krkrsdl2_embedded_mode;
++
+ static tjs_uint64 TVPTotalPhysMemory = 0;
+ static void TVPInitProgramArgumentsAndDataPath(bool stop_after_datapath_got);
+ void TVPBeforeSystemInit()
+@@ -1350,7 +1352,10 @@ void TVPBeforeSystemInit()
+ 				found_dir = tmp_search_dir + TJS_W(">");
+ 			}
+ 		}
+-		if (!found_dir.length())
++		// 绘匣修复：只有在真的找到随包数据目录时才选中项目目录。
++		// 原代码写成 !found_dir.length()，会把空字符串交给 TVPSetCurrentDirectory，
++		// 在 iOS 上直接抛 "Use path delimiter '>' or '/'"，导致黑屏。
++		if (found_dir.length())
+ 		{
+ 			TVPProjectDir = TVPNormalizeStorageName(found_dir);
+ 			TVPSetCurrentDirectory(TVPProjectDir);
+@@ -1681,6 +1686,13 @@ void TVPTerminateAsync(int code)
+ //---------------------------------------------------------------------------
+ void TVPTerminateSync(int code)
+ {
++	if (krkrsdl2_embedded_mode)
++	{
++		// 绘匣嵌入模式：脚本异常路径会走到这里，直接 exit 会把整个 App 杀掉。
++		// 改成只记录并返回，让桥接层的 pump/cleanup 正常收尾。
++		TVPAddLog(TJS_W("eki: TVPTerminateSync skipped in embedded mode"));
++		return;
++	}
+ 	// do synchronous temination of application (never return)
+ 	TVPSystemUninit();
+ 	exit(code);

@@ -1,0 +1,10 @@
+.DS_Store
+build/
+.derived/
+.derivedData/
+EkiCore/.build/
+EkiCore/.spm-cache/
+EkiCore/.module-cache/
+EkiCore/.tmp/
+*.xcuserstate
+xcuserdata/

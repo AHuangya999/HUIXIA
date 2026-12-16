@@ -1,0 +1,1 @@
+../../../krkrsdl2/external/SDL/include/SDL_config_os2.h

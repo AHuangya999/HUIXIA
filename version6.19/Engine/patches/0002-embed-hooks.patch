@@ -1,0 +1,110 @@
+diff --git a/src/core/environ/sdl2/Application.cpp b/src/core/environ/sdl2/Application.cpp
+index 73d3aee..fa8a86c 100644
+--- a/src/core/environ/sdl2/Application.cpp
++++ b/src/core/environ/sdl2/Application.cpp
+@@ -127,6 +127,8 @@ static MemoryLeaksDebugBreakPoint gMemoryLeaksDebugBreakPoint;
+ #include <libproc.h>
+ #endif
+ #endif
++extern "C" int krkrsdl2_embedded_mode;
++
+ tjs_string ExePath() {
+ 	static tjs_string exepath(TJS_W(""));
+ #if defined(_WIN32)
+@@ -746,7 +748,15 @@ void tTVPApplication::ShowException( const tjs_char* e ) {
+ 	std::string v_utf8;
+ 	if (TVPUtf16ToUtf8(v_utf8, v_utf16) && TVPUtf16ToUtf8(e_utf8, e_utf16))
+ 	{
+-		SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, v_utf8.c_str(), e_utf8.c_str(), nullptr);
++		if (!krkrsdl2_embedded_mode)
++		{
++			SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, v_utf8.c_str(), e_utf8.c_str(), nullptr);
++		}
++		else
++		{
++			// 绘匣嵌入模式：模态框会堵住主线程，导致「返回书架」点不动，只记日志。
++			TVPAddLog(TVPFormatMessage(TVPFatalError, ttstr(e_utf8.c_str())));
++		}
+ 	}
+ }
+ 
+@@ -758,6 +768,8 @@ extern "C" void EMSCRIPTEN_KEEPALIVE emscripten_syncfs_is_finished()
+ }
+ #endif
+ 
++extern "C" int krkrsdl2_embedded_mode;
++
+ void tTVPApplication::Run() {
+ #if 0
+ 	TVPTerminateCode = 0;
+@@ -790,7 +802,15 @@ void tTVPApplication::Run() {
+ 	if (done && SDL_WasInit(SDL_INIT_EVENTS) != 0)
+ 	{
+ #ifndef __EMSCRIPTEN__
+-		SDL_WaitEvent(NULL);
++		if (krkrsdl2_embedded_mode)
++		{
++			// 绘匣嵌入模式：主线程按帧驱动，绝不能在这里无限等事件，否则界面会卡死。
++			SDL_WaitEventTimeout(NULL, 8);
++		}
++		else
++		{
++			SDL_WaitEvent(NULL);
++		}
+ #endif
+ 	}
+ }
+diff --git a/src/core/sdl2/SDLApplication.cpp b/src/core/sdl2/SDLApplication.cpp
+index 5c16a31..8d64cef 100644
+--- a/src/core/sdl2/SDLApplication.cpp
++++ b/src/core/sdl2/SDLApplication.cpp
+@@ -2951,6 +2951,12 @@ static bool process_events()
+ #endif
+ }
+ 
++extern "C" int krkrsdl2_pump_once(void)
++{
++	// 跑一帧：处理事件、Tick 窗口、必要时短暂休眠。返回 0 表示游戏已经要求退出。
++	return process_events() ? 1 : 0;
++}
++
+ void krkrsdl2_pre_init_platform(void)
+ {
+ 	TVPTerminateCode = 0;
+@@ -3059,6 +3065,23 @@ void krkrsdl2_cleanup(void)
+ 	::Application = nullptr;
+ }
+ 
++extern "C" int krkrsdl2_embedded_mode = 0;
++
++extern "C" void krkrsdl2_set_embedded(int enabled)
++{
++	// 由绘匣调用：1 表示不用阻塞式主循环，改由外部按帧调用 krkrsdl2_pump_once()。
++	krkrsdl2_embedded_mode = enabled ? 1 : 0;
++}
++
++extern "C" void krkrsdl2_request_quit(void)
++{
++	// 让引擎主循环在下一轮 IsTarminate() 时退出，而不是强杀线程。
++	if (::Application)
++	{
++		::Application->Terminate();
++	}
++}
++
+ bool TVPGetKeyMouseAsyncState(tjs_uint keycode, bool getcurrent)
+ {
+ 	if (keycode >= VK_LBUTTON && keycode <= VK_XBUTTON2 && keycode != VK_CANCEL)
+diff --git a/src/core/sdl2/SDLApplication.h b/src/core/sdl2/SDLApplication.h
+index 4995e1d..9c594a8 100644
+--- a/src/core/sdl2/SDLApplication.h
++++ b/src/core/sdl2/SDLApplication.h
+@@ -10,3 +10,8 @@ extern void krkrsdl2_convert_set_args(int argc, char **argv);
+ extern bool krkrsdl2_init_platform(void);
+ extern void krkrsdl2_run_main_loop(void);
+ extern void krkrsdl2_cleanup(void);
++// 绘匣接入用：把游戏根目录指到「文件」里的目录，并允许外部请求退出。
++extern "C" void krkrsdl2_set_app_path(const char *utf8_path);
++extern "C" void krkrsdl2_request_quit(void);
++extern "C" void krkrsdl2_set_embedded(int enabled);
++extern "C" int krkrsdl2_pump_once(void);

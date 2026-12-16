@@ -1,0 +1,15 @@
+diff --git a/src/gzip/zconf.h b/src/gzip/zconf.h
+index 3abf0ba..a146a2b 100644
+--- a/src/gzip/zconf.h
++++ b/src/gzip/zconf.h
+@@ -215,7 +215,9 @@
+ #   define FAR
+ #endif
+ 
+-#if !defined(MACOS) && !defined(TARGET_OS_MAC)
++/* 绘匣补丁：iOS 上 TARGET_OS_MAC 也是 1，原来的条件会把 Byte 跳过去，
++   freetype 自带的 gzip 代码就编不过。这里只按 MACOS 判断。 */
++#if !defined(MACOS)
+ typedef unsigned char  Byte;  /* 8 bits */
+ #endif
+ typedef unsigned int   uInt;  /* 16 bits or more */

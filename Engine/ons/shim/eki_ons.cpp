@@ -51,7 +51,7 @@ extern "C" void eki_ons_fail(void)
 
 extern "C" const char *eki_ons_version(void)
 {
-    return "6.6";
+    return "6.19";
 }
 
 static int g_dead_generation = 0;

@@ -1,3 +1,0 @@
-// ASCII-only boot wrapper (safe under UTF-8 and Shift_JIS).
-Scripts.execStorage("eki_stub_menu.tjs");
-Scripts.execStorage("startup.tjs");
